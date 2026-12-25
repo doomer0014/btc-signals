@@ -1,14 +1,18 @@
-"""Сигналы BTC в Telegram. Сделок не открывает, доступа к кошельку не имеет."""
+"""Сигналы в Telegram. Сделок не открывает, доступа к кошельку не имеет."""
 import json
+import math
 import os
 import sys
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+import news
 import rules
+import trend
 
 STATE = "state/state.json"
 HOUR = 3_600_000
@@ -16,6 +20,8 @@ FIVE = 300_000
 WINDOW = 35 * 60_000        # за сколько последних минут ищем касание средней
 TZ = ZoneInfo("Europe/Prague")
 NAMES = {"long": "ЛОНГ", "short": "ШОРТ"}
+QUIET_BEFORE = 2 * HOUR     # перед важным событием новых сигналов не даём
+QUIET_AFTER = HOUR // 2
 
 
 def fetch(url, body=None):
@@ -25,8 +31,8 @@ def fetch(url, body=None):
         return json.load(r)
 
 
-def binance(interval, start):
-    rows = fetch("https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT"
+def binance(interval, start, coin="BTC"):
+    rows = fetch(f"https://data-api.binance.vision/api/v3/klines?symbol={coin}USDT"
                  f"&interval={interval}&startTime={start}&limit=1000")
     return [(x[0], *map(float, x[1:5])) for x in rows]
 
@@ -66,11 +72,12 @@ def telegram(method, **params):
         sys.exit("Telegram не отвечает")
 
 
-def send(text):
+def send(text, silent=False):
     chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     if not chat:
         sys.exit("Не задан секрет TELEGRAM_CHAT_ID")
-    telegram("sendMessage", chat_id=chat, text=text)
+    telegram("sendMessage", chat_id=chat, text=text, disable_notification=silent,
+             link_preview_options={"is_disabled": True})
 
 
 def money(x):
@@ -81,14 +88,26 @@ def percent(x):
     return f"{x * 100:+.1f} %".replace(".", ",")
 
 
+def level(x):
+    """Цена с пятью значащими цифрами: и 49 335, и 0,049955."""
+    if x >= 10_000:
+        return money(x)
+    digits = 4 - math.floor(math.log10(x))
+    return f"{x:.{max(0, digits)}f}".replace(".", ",")
+
+
+def clock(ms):
+    return datetime.fromtimestamp(ms / 1000, TZ).strftime("%d.%m %H:%M")
+
+
 def score(state):
     n, wins = state["trades"], state["wins"]
     return (f"Счёт: {n} сигналов, в плюс {wins}, "
             f"итог {percent(state['total'])} маржи одной сделки")
 
 
-def step(state, now, hours, fives):
-    """Один проход. Меняет state и возвращает сообщения."""
+def step(state, now, hours, fives, quiet=False):
+    """Быстрые сигналы BTC 20x. Меняет state и возвращает сообщения."""
     out = []
     price = fives[-1][4]
     sig = state.get("open")
@@ -121,7 +140,7 @@ def step(state, now, hours, fives):
     side, level = rules.trend(closed)
     recent = [c for c in fives if c[0] >= now - WINDOW]
     low, high = min(c[3] for c in recent), max(c[2] for c in recent)
-    if side and rules.pulled_back(side, level, low, high, price):
+    if side and not quiet and rules.pulled_back(side, level, low, high, price):
         stop, take = rules.targets(side, price)
         # Свеча, в которой пришёл сигнал, началась раньше входа, её не считаем.
         state["open"] = {"side": side, "price": price, "stop": stop, "take": take,
@@ -139,12 +158,149 @@ def step(state, now, hours, fives):
     return out
 
 
+def market(ticker, now):
+    """Закрытые часовые свечи, дневные свечи и текущая цена."""
+    if ticker in trend.CRYPTO:
+        hours = binance("1h", now - 500 * HOUR, ticker)
+        days = [(t // trend.DAY, h, l, c) for t, _, h, l, c
+                in binance("1d", now - 300 * trend.DAY, ticker)]
+    else:
+        url = (f"{news.YAHOO}/v8/finance/chart/{ticker}?interval=1h&range=1y")
+        r = json.loads(news.get(url))["chart"]["result"][0]
+        q = r["indicators"]["quote"][0]
+        rows = zip(r["timestamp"], q["open"], q["high"], q["low"], q["close"])
+        hours = [(x[0] * 1000, *x[1:]) for x in rows if None not in x]
+        days = trend.daily_from(hours)
+    price = hours[-1][4]
+    return [h for h in hours if h[0] + HOUR <= now], days, price
+
+
+def stocks_open(now):
+    ny = datetime.fromtimestamp(now / 1000, ZoneInfo("America/New_York"))
+    return ny.weekday() < 5 and (10, 30) <= (ny.hour, ny.minute) <= (17, 15)
+
+
+def scan(state, now, quiet):
+    """Сильные тренды. Возвращает (сообщения, сколько монет и акций проверено, сбои)."""
+    book = state["trend"]
+    tickers = trend.CRYPTO + (trend.STOCKS if stocks_open(now) else [])
+    with ThreadPoolExecutor(12) as pool:
+        data = dict(zip(tickers, pool.map(
+            lambda t: news.safe(t, lambda: market(t, now), None), tickers)))
+    failed = [t for t in tickers if not data[t] or not data[t][0]]
+    out, found = [], []
+    fresh = {"coins": 0, "stocks": 0}
+    for ticker in tickers:
+        if ticker in failed:
+            continue
+        hours, days, price = data[ticker]
+        live = now - hours[-1][0] <= 3 * HOUR       # в праздники свечи акций старые
+        fresh["coins" if ticker in trend.CRYPTO else "stocks"] += live
+        sig = book["open"].get(ticker)
+        if sig:
+            done = trend.check_open(sig, hours, price, now)
+            if done:
+                del book["open"][ticker]
+                book["trades"] += 1
+                book["wins"] += done[1] > 0
+                book["total"] += done[1]
+                title = {"take": "✅ Тейк", "stop": "❌ Стоп", "time": "⏱ Вышло 10 дней"}[done[0]]
+                out.append(f"{title}: {ticker} {NAMES[sig['side']]} от {level(sig['price'])}\n"
+                           f"Результат после комиссии {percent(done[1])} маржи\n"
+                           f"Тренды. {score(book)}")
+            continue
+        last = hours[-1][0]
+        if last <= book["seen"].get(ticker, 0) or not live:
+            continue
+        book["seen"][ticker] = last
+        hit = trend.find(hours, days, now)
+        if hit and abs(price / hit["close"] - 1) < hit["stop_share"] / 4:
+            found.append((hit["strength"], ticker, hit, price))
+    today = str(datetime.fromtimestamp(now / 1000, ZoneInfo("UTC")).date())
+    if book["day"] != today:
+        book["day"], book["given"] = today, 0
+    for _, ticker, hit, price in sorted(found, key=lambda x: -x[0]):
+        if quiet or book["given"] >= trend.PER_DAY:
+            break
+        book["given"] += 1
+        sig = book["open"][ticker] = trend.open_signal(hit, price, now)
+        out.append(trend_text(ticker, sig, hit, now))
+    return out, fresh, failed
+
+
+def trend_text(ticker, sig, hit, now):
+    lev, s = sig["leverage"], hit["stop_share"]
+    room = s / 4
+    text = (f"{'🟢' if sig['side'] == 'long' else '🔴'} {ticker} {NAMES[sig['side']]}, "
+            f"сильный тренд, {lev}x\n\n"
+            f"Вход: около {level(sig['price'])}\n"
+            f"Стоп: {level(sig['stop'])} ({percent(-s * lev)} маржи)\n"
+            f"Тейк: {level(sig['take'])} ({percent(s * trend.REWARD * lev)} маржи)\n"
+            f"Держать до 10 дней\n\n"
+            f"Вход годится, пока цена {level(sig['price'] * (1 - room))}"
+            f"–{level(sig['price'] * (1 + room))}.")
+    if ticker in trend.CRYPTO:
+        items = news.headlines(now)
+    else:
+        items = news.safe("новости " + ticker, lambda: news.stock_headlines(ticker, now), [])
+    items = news.about(ticker, items)
+    if items:
+        text += "\n\nНовости:\n" + "\n".join(f"• {title}\n{link}" for _, title, link in items)
+    return text
+
+
+def background(state, now):
+    """Страх и жадность, VIX, календарь, заголовки: (громкие сообщения, строка, тишина)."""
+    seen, loud, lines = state["news"], [], []
+    fear = news.safe("страх и жадность", news.fear_greed, None)
+    fright = news.safe("VIX", news.vix, None)
+    for key, title, got in (("fear", "Страх и жадность (крипта)", fear), ("vix", "VIX (акции)", fright)):
+        if not got:
+            lines.append(f"{title}: нет данных")
+            continue
+        value = str(round(got[0], 1)).replace(".", ",")
+        lines.append(f"{title}: {value}, {got[1]}")
+        if seen.get(key, got[1]) != got[1]:
+            loud.append(f"⚠️ {title}: было «{seen[key]}», стало «{got[1]}» ({value})")
+        seen[key] = got[1]
+    plan = news.safe("календарь", lambda: news.events(now), None)
+    quiet = False
+    if plan is None:
+        lines.append("Календарь событий: нет данных")
+    else:
+        quiet = any(-QUIET_AFTER <= t - now <= QUIET_BEFORE for t, _ in plan)
+        ahead = [(t, name) for t, name in plan if t > now]
+        if ahead:
+            lines.append(f"Впереди: {clock(ahead[0][0])} {ahead[0][1]} (США)")
+        told = [e for e in seen.get("events", []) if e[0] > now - HOUR]
+        for t, name in ahead:
+            if t - now <= QUIET_BEFORE and [t, name] not in told:
+                told.append([t, name])
+                loud.append(f"⚠️ Скоро важное событие: {name} (США), {clock(t)}.\n"
+                            "До него и полчаса после новых сигналов не даю.")
+        seen["events"] = told
+    old = set(seen.get("titles", []))
+    fresh = [i for i in news.important(news.headlines(now), now) if i[1] not in old][:3]
+    seen["titles"] = ([i[1] for i in fresh] + seen.get("titles", []))[:60]
+    if fresh:
+        lines.append("Важное в новостях:\n" + "\n".join(f"• {t}\n{u}" for _, t, u in fresh))
+    return loud, lines, quiet
+
+
+def with_defaults(state):
+    for key, value in {"open": None, "trades": 0, "wins": 0, "total": 0.0, "news": {}}.items():
+        state.setdefault(key, value)
+    state.setdefault("trend", {"open": {}, "seen": {}, "trades": 0, "wins": 0, "total": 0.0,
+                               "day": "", "given": 0})
+    return state
+
+
 def load():
     try:
         with open(STATE) as f:
-            return json.load(f)
+            return with_defaults(json.load(f))
     except FileNotFoundError:
-        return {"open": None, "trades": 0, "wins": 0, "total": 0.0, "day": ""}
+        return with_defaults({})
 
 
 def save(state):
@@ -161,6 +317,20 @@ def show_chat_id():
     print("Ответов отправлено:", len(chats))
 
 
+def no_signal(state, now, checked, failed, quiet):
+    text = f"🔍 {clock(now)[6:]} Сигналов нет. Проверил BTC 20x и тренды: "
+    text += f"монет {checked['coins']}, "
+    text += f"акций {checked['stocks']}." if checked["stocks"] else "биржа акций закрыта."
+    if quiet:
+        text += "\nПауза из-за важного события."
+    if failed:
+        text += f"\nНет цен: {', '.join(failed[:5])}" + (" и другие" if len(failed) > 5 else "")
+    running = (["BTC 20x"] if state["open"] else []) + sorted(state["trend"]["open"])
+    if running:
+        text += f"\nСлежу за открытыми: {', '.join(running)}"
+    return text
+
+
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "check"
     if mode == "chat-id":
@@ -173,17 +343,16 @@ def main():
     hours, fives = candles(now, since)
     if mode == "test":
         return send("Проверка связи: бот работает.\n"
-                    f"BTC сейчас {money(fives[-1][4])}\n{score(state)}")
-    messages = step(state, now, hours, fives)
-    local = datetime.now(TZ)
-    if local.hour >= 9 and state["day"] != str(local.date()):
-        state["day"] = str(local.date())
-        waiting = "сигнал открыт, слежу за ним" if state["open"] else "жду сигнал"
-        messages.append(f"Бот работает, {waiting}.\n{score(state)}")
-    for text in messages:
+                    f"BTC сейчас {money(fives[-1][4])}\nBTC 20x. {score(state)}\nТренды. {score(state['trend'])}")
+    loud, lines, quiet = background(state, now)
+    signals = step(state, now, hours, fives, quiet)
+    trends, checked, failed = scan(state, now, quiet)
+    for text in loud + signals + trends:
         send(text)
+    if not signals and not trends:
+        send("\n".join([no_signal(state, now, checked, failed, quiet), *lines]), silent=True)
     save(state)         # после отправки: лучше повтор, чем потерянный сигнал
-    print("Проверка прошла, сообщений:", len(messages))
+    print("Проверка прошла. Рынков:", checked, "сигналов и итогов:", len(signals + trends))
 
 
 if __name__ == "__main__":
