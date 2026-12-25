@@ -1,0 +1,37 @@
+name: BTC signals
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Что сделать
+        type: choice
+        options: [check, test, chat-id]
+        default: check
+permissions:
+  contents: read
+concurrency:
+  group: signals
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache/restore@v6
+        with:
+          path: state
+          key: state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: state-
+      - name: Run
+        run: python3 main.py "$MODE"
+        env:
+          MODE: ${{ inputs.mode || 'check' }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      - uses: actions/cache/save@v6
+        if: ${{ hashFiles('state/state.json') != '' }}
+        with:
+          path: state
+          key: state-${{ github.run_id }}-${{ github.run_attempt }}
