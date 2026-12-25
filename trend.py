@@ -3,21 +3,30 @@ import math
 
 HOUR = 3_600_000
 DAY = 24 * HOUR
-STOP_ATR = 1.0        # стоп = один обычный дневной ход рынка
-MAX_STOP = 0.10       # рынки, где такой стоп дальше 10 % цены, пропускаем
-REWARD = 3.2          # тейк в 3,2 раза дальше стопа
-RISK = 0.10           # стоп не больше 10 % маржи
-MAX_HOURS = 240
+LEVERAGE = 20         # если у рынка в Walt максимум ниже, берём его максимум
+RISK = 0.10           # стоп, доля маржи
+REWARD = 0.32         # тейк, доля маржи
+MAX_HOURS = 72
 MIN_ADX = 0.25
 MIN_STRENGTH = 1.5
-PER_DAY = 2           # не больше стольких новых сигналов в сутки
-COSTS = 0.002         # комиссия за вход и выход и небольшое проскальзывание
+FEES = 0.0018         # комиссия за вход и выход вместе
 
 CRYPTO = """BTC ETH SOL XRP DOGE BNB ADA AVAX LINK DOT NEAR UNI APT SEI CRV LDO HBAR ZEC
 SUI TAO WLD JUP AAVE ONDO TRX ARB OP BCH INJ XLM FIL ENA PENGU PUMP PEPE BONK WIF TRUMP
 VIRTUAL PYTH ALGO DYDX POL ASTER XPL WLFI""".split()
 STOCKS = """NVDA TSLA AAPL AMZN GOOGL META MSTR MU ORCL CRWV TSM MRVL GME BABA COIN HOOD
 PLTR INTC AMD AVGO IREN SNDK LITE AAOI RKLB DELL IBM NOW BE MRNA NFLX NET TTWO""".split()
+
+# Максимальное плечо в Walt там, где оно ниже 20x (на 25.12.2026).
+LIMITS = {
+    15: "DOGE NEAR UNI ARB OP",
+    10: """ADA AVAX LINK DOT APT SEI CRV LDO SUI WLD JUP AAVE ONDO TRX BCH ENA PUMP PEPE BONK
+        WIF TRUMP XPL MSTR ORCL CRWV TSM MRVL GME BABA COIN HOOD PLTR INTC AMD AVGO IREN LITE
+        AAOI RKLB DELL IBM NOW BE MRNA NFLX NET TTWO""",
+    8: "PENGU POL",
+    5: "HBAR TAO INJ XLM FIL VIRTUAL PYTH ALGO DYDX ASTER WLFI",
+}
+CAPS = {ticker: cap for cap, names in LIMITS.items() for ticker in names.split()}
 
 
 def smooth(values, alpha):
@@ -67,9 +76,6 @@ def find(hours, days, now):
     if (not side or adx <= MIN_ADX or abs(strength) <= MIN_STRENGTH
             or (strength > 0) != (side == "long")):
         return None
-    stop = max(move * STOP_ATR, 0.005)
-    if stop > MAX_STOP:
-        return None
     closes = [h[4] for h in hours]
     level = smooth(closes[:-1], 2 / 81)[-1]
     _, _, high, low, close = hours[-1]
@@ -79,21 +85,20 @@ def find(hours, days, now):
         hit = closes[-2] < level and high >= level and close <= level * 1.003
     if not hit:
         return None
-    return {"side": side, "stop_share": stop, "strength": abs(strength), "close": close}
+    return {"side": side, "move": move, "strength": abs(strength), "close": close}
 
 
-def open_signal(found, price, now):
-    d, s = (1 if found["side"] == "long" else -1), found["stop_share"]
-    return {"side": found["side"], "price": price, "time": now,
-            "stop": price * (1 - d * s), "take": price * (1 + d * s * REWARD),
-            "leverage": max(1, int(RISK / s)), "next": now}
+def open_signal(ticker, side, price, now):
+    d, lev = (1 if side == "long" else -1), min(LEVERAGE, CAPS.get(ticker, LEVERAGE))
+    return {"side": side, "price": price, "time": now, "leverage": lev, "next": now,
+            "stop": price * (1 - d * RISK / lev), "take": price * (1 + d * REWARD / lev)}
 
 
-def check_open(sig, hours, price, now):
+def check_open(sig, candles, size, price, now):
     """Итог открытого сигнала: (что случилось, результат в долях маржи) или None."""
     d = 1 if sig["side"] == "long" else -1
     result, out = None, price
-    for t, o, high, low, _ in hours:
+    for t, o, high, low, _ in candles:
         if t < sig["next"]:
             continue
         if (low <= sig["stop"]) if d == 1 else (high >= sig["stop"]):
@@ -103,10 +108,10 @@ def check_open(sig, hours, price, now):
             result, out = "take", sig["take"]
         if result:
             break
-        if t + HOUR <= now:
-            sig["next"] = t + HOUR
+        if t + size <= now:
+            sig["next"] = t + size
     if not result and now - sig["time"] >= MAX_HOURS * HOUR:
         result = "time"
     if result:
-        return result, (d * (out / sig["price"] - 1) - COSTS) * sig["leverage"]
+        return result, (d * (out / sig["price"] - 1) - FEES) * sig["leverage"]
     return None
