@@ -175,6 +175,17 @@ def market(ticker, now):
     return [h for h in hours if h[0] + HOUR <= now], days, price
 
 
+def recent_candles(ticker, since):
+    """Пятиминутные свечи с момента since, чтобы точно видеть стоп и тейк."""
+    if ticker in trend.CRYPTO:
+        return binance("5m", since, ticker)
+    r = json.loads(news.get(f"{news.YAHOO}/v8/finance/chart/{ticker}?interval=5m&range=5d"))
+    r = r["chart"]["result"][0]
+    q = r["indicators"]["quote"][0]
+    rows = zip(r["timestamp"], q["open"], q["high"], q["low"], q["close"])
+    return [(x[0] * 1000, *x[1:]) for x in rows if None not in x and x[0] * 1000 >= since]
+
+
 def stocks_open(now):
     ny = datetime.fromtimestamp(now / 1000, ZoneInfo("America/New_York"))
     return ny.weekday() < 5 and (10, 30) <= (ny.hour, ny.minute) <= (17, 15)
@@ -198,13 +209,17 @@ def scan(state, now, quiet):
         fresh["coins" if ticker in trend.CRYPTO else "stocks"] += live
         sig = book["open"].get(ticker)
         if sig:
-            done = trend.check_open(sig, hours, price, now)
+            path = news.safe(ticker, lambda: recent_candles(ticker, sig["next"]), None)
+            if path is None:
+                failed.append(ticker)
+                continue
+            done = trend.check_open(sig, path, FIVE, path[-1][4] if path else price, now)
             if done:
                 del book["open"][ticker]
                 book["trades"] += 1
                 book["wins"] += done[1] > 0
                 book["total"] += done[1]
-                title = {"take": "✅ Тейк", "stop": "❌ Стоп", "time": "⏱ Вышло 10 дней"}[done[0]]
+                title = {"take": "✅ Тейк", "stop": "❌ Стоп", "time": "⏱ Вышло 3 дня"}[done[0]]
                 out.append(f"{title}: {ticker} {NAMES[sig['side']]} от {level(sig['price'])}\n"
                            f"Результат после комиссии {percent(done[1])} маржи\n"
                            f"Тренды. {score(book)}")
@@ -214,29 +229,26 @@ def scan(state, now, quiet):
             continue
         book["seen"][ticker] = last
         hit = trend.find(hours, days, now)
-        if hit and abs(price / hit["close"] - 1) < hit["stop_share"] / 4:
+        if hit and abs(price / hit["close"] - 1) < hit["move"] / 4:
             found.append((hit["strength"], ticker, hit, price))
-    today = str(datetime.fromtimestamp(now / 1000, ZoneInfo("UTC")).date())
-    if book["day"] != today:
-        book["day"], book["given"] = today, 0
     for _, ticker, hit, price in sorted(found, key=lambda x: -x[0]):
-        if quiet or book["given"] >= trend.PER_DAY:
+        if quiet:
             break
-        book["given"] += 1
-        sig = book["open"][ticker] = trend.open_signal(hit, price, now)
-        out.append(trend_text(ticker, sig, hit, now))
+        sig = book["open"][ticker] = trend.open_signal(ticker, hit["side"], price, now)
+        out.append(trend_text(ticker, sig, now))
     return out, fresh, failed
 
 
-def trend_text(ticker, sig, hit, now):
-    lev, s = sig["leverage"], hit["stop_share"]
-    room = s / 4
+def trend_text(ticker, sig, now):
+    lev = sig["leverage"]
+    room = trend.RISK / lev / 5
+    most = " (максимум в Walt)" if lev < trend.LEVERAGE else ""
     text = (f"{'🟢' if sig['side'] == 'long' else '🔴'} {ticker} {NAMES[sig['side']]}, "
-            f"сильный тренд, {lev}x\n\n"
+            f"сильный тренд, {lev}x{most}\n\n"
             f"Вход: около {level(sig['price'])}\n"
-            f"Стоп: {level(sig['stop'])} ({percent(-s * lev)} маржи)\n"
-            f"Тейк: {level(sig['take'])} ({percent(s * trend.REWARD * lev)} маржи)\n"
-            f"Держать до 10 дней\n\n"
+            f"Стоп: {level(sig['stop'])} ({percent(-trend.RISK)} маржи)\n"
+            f"Тейк: {level(sig['take'])} ({percent(trend.REWARD)} маржи)\n"
+            f"Держать до 3 дней\n\n"
             f"Вход годится, пока цена {level(sig['price'] * (1 - room))}"
             f"–{level(sig['price'] * (1 + room))}.")
     if ticker in trend.CRYPTO:
@@ -290,8 +302,7 @@ def background(state, now):
 def with_defaults(state):
     for key, value in {"open": None, "trades": 0, "wins": 0, "total": 0.0, "news": {}}.items():
         state.setdefault(key, value)
-    state.setdefault("trend", {"open": {}, "seen": {}, "trades": 0, "wins": 0, "total": 0.0,
-                               "day": "", "given": 0})
+    state.setdefault("trend", {"open": {}, "seen": {}, "trades": 0, "wins": 0, "total": 0.0})
     return state
 
 
