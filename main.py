@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 import news
 import rules
 import trend
+import wide
 
 STATE = "state/state.json"
 HOUR = 3_600_000
@@ -104,6 +105,12 @@ def score(state):
     n, wins = state["trades"], state["wins"]
     return (f"Счёт: {n} сигналов, в плюс {wins}, "
             f"итог {percent(state['total'])} маржи одной сделки")
+
+
+def wide_score(book):
+    total = f"{book['total']:+.2f}".replace(".", ",")
+    return (f"Счёт: {book['trades']} сигналов, в плюс {book['wins']}, "
+            f"итог {total} риска (1 риск = потеря на стопе)")
 
 
 def step(state, now, hours, fives, quiet=False):
@@ -199,12 +206,14 @@ def scan(state, now, quiet):
         data = dict(zip(tickers, pool.map(
             lambda t: news.safe(t, lambda: market(t, now), None), tickers)))
     failed = [t for t in tickers if not data[t] or not data[t][0]]
-    out, found = [], []
+    out, found, widest = [], [], []
     fresh = {"coins": 0, "stocks": 0}
     for ticker in tickers:
         if ticker in failed:
             continue
         hours, days, price = data[ticker]
+        out += news.safe("широкий стоп " + ticker,
+                         lambda: scan_wide(state["wide"], ticker, data[ticker], now, widest), [])
         live = now - hours[-1][0] <= 3 * HOUR       # в праздники свечи акций старые
         fresh["coins" if ticker in trend.CRYPTO else "stocks"] += live
         sig = book["open"].get(ticker)
@@ -236,7 +245,64 @@ def scan(state, now, quiet):
             break
         sig = book["open"][ticker] = trend.open_signal(ticker, hit["side"], price, now)
         out.append(trend_text(ticker, sig, now))
+    for _, ticker, hit, price in sorted(widest, key=lambda x: -x[0]):
+        book = state["wide"]
+        if quiet or len(book["open"]) >= wide.SLOTS:
+            break
+        sig = book["open"][ticker] = wide.open_signal(ticker, hit["side"], hit["move"], price, now)
+        out.append(wide_text(ticker, sig, hit["move"], now))
     return out, fresh, failed
+
+
+def scan_wide(book, ticker, data, now, found):
+    """Набор с широким стопом: итоги открытых, новые входы складывает в found."""
+    hours, days, price = data
+    sig = book["open"].get(ticker)
+    if sig:
+        path = recent_candles(ticker, sig["next"])
+        done = wide.check_open(sig, path, FIVE, path[-1][4] if path else price, now)
+        if not done:
+            return []
+        del book["open"][ticker]
+        book["trades"] += 1
+        book["wins"] += done[1] > 0
+        book["total"] += done[1]
+        title = {"take": "✅ Тейк", "stop": "❌ Стоп",
+                 "time": "⏱ Вышло 10 дней, закрывай по рынку"}[done[0]]
+        result = f"{done[1]:+.2f}".replace(".", ",")
+        return [f"{title}: {ticker} {NAMES[sig['side']]} от {level(sig['price'])}\n"
+                f"Результат после комиссии {result} риска\n"
+                f"Широкий стоп. {wide_score(book)}"]
+    last = hours[-1][0]
+    if last > book["seen"].get(ticker, 0) and now - last <= 3 * HOUR:
+        book["seen"][ticker] = last
+        hit = trend.find(hours, days, now)
+        if hit and abs(price / hit["close"] - 1) < hit["move"] / 4:
+            found.append((hit["strength"], ticker, hit, price))
+    return []
+
+
+def wide_text(ticker, sig, move, now):
+    lev, usd, room = sig["leverage"], wide.risk_usd(), move / 4
+    if usd:
+        cash = lambda x: f"{x:.2f}".replace(".", ",") + " $"
+        size = f"Маржа: {cash(usd * wide.margin(sig))} при {lev}x"
+        lose, win = "−" + cash(usd), "+" + cash(usd * wide.REWARD)
+    else:
+        size = f"Маржа: {wide.RISK * wide.margin(sig) * 100:.0f} % счёта при {lev}x"
+        lose = percent(-wide.RISK) + " счёта"
+        win = percent(wide.RISK * wide.REWARD) + " счёта"
+    d = 1 if sig["side"] == "long" else -1
+    text = (f"{'🟢' if d == 1 else '🔴'} {ticker} {NAMES[sig['side']]}, "
+            f"ШИРОКИЙ СТОП, {lev}x\n\n"
+            f"{size}\n"
+            f"Вход: около {level(sig['price'])}\n"
+            f"Стоп: {level(sig['stop'])} ({percent(-d * sig['share'])} цены, {lose})\n"
+            f"Тейк: {level(sig['take'])} ({percent(d * sig['share'] * wide.REWARD)} цены, {win})\n"
+            f"Держать до 10 дней, раньше руками не закрывать\n\n"
+            f"Вход годится, пока цена {level(sig['price'] * (1 - room))}"
+            f"–{level(sig['price'] * (1 + room))}.")
+    return text + headlines_for(ticker, now)
 
 
 def trend_text(ticker, sig, now):
@@ -251,14 +317,18 @@ def trend_text(ticker, sig, now):
             f"Держать до 3 дней\n\n"
             f"Вход годится, пока цена {level(sig['price'] * (1 - room))}"
             f"–{level(sig['price'] * (1 + room))}.")
+    return text + headlines_for(ticker, now)
+
+
+def headlines_for(ticker, now):
     if ticker in trend.CRYPTO:
         items = news.headlines(now)
     else:
         items = news.safe("новости " + ticker, lambda: news.stock_headlines(ticker, now), [])
     items = news.about(ticker, items)
     if items:
-        text += "\n\nНовости:\n" + "\n".join(f"• {title}\n{link}" for _, title, link in items)
-    return text
+        return "\n\nНовости:\n" + "\n".join(f"• {title}\n{link}" for _, title, link in items)
+    return ""
 
 
 def background(state, now):
@@ -302,7 +372,8 @@ def background(state, now):
 def with_defaults(state):
     for key, value in {"open": None, "trades": 0, "wins": 0, "total": 0.0, "news": {}}.items():
         state.setdefault(key, value)
-    state.setdefault("trend", {"open": {}, "seen": {}, "trades": 0, "wins": 0, "total": 0.0})
+    for name in ("trend", "wide"):
+        state.setdefault(name, {"open": {}, "seen": {}, "trades": 0, "wins": 0, "total": 0.0})
     return state
 
 
@@ -337,6 +408,7 @@ def no_signal(state, now, checked, failed, quiet):
     if failed:
         text += f"\nНет цен: {', '.join(failed[:5])}" + (" и другие" if len(failed) > 5 else "")
     running = (["BTC 20x"] if state["open"] else []) + sorted(state["trend"]["open"])
+    running += [f"{t} (широкий стоп)" for t in sorted(state["wide"]["open"])]
     if running:
         text += f"\nСлежу за открытыми: {', '.join(running)}"
     return text
@@ -354,7 +426,8 @@ def main():
     hours, fives = candles(now, since)
     if mode == "test":
         return send("Проверка связи: бот работает.\n"
-                    f"BTC сейчас {money(fives[-1][4])}\nBTC 20x. {score(state)}\nТренды. {score(state['trend'])}")
+                    f"BTC сейчас {money(fives[-1][4])}\nBTC 20x. {score(state)}\nТренды. {score(state['trend'])}\n"
+                    f"Широкий стоп. {wide_score(state['wide'])}")
     loud, lines, quiet = background(state, now)
     signals = step(state, now, hours, fives, quiet)
     trends, checked, failed = scan(state, now, quiet)
