@@ -29,6 +29,7 @@ jobs:
           MODE: ${{ inputs.mode || 'check' }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RISK_USD: ${{ secrets.RISK_USD }}
       - uses: actions/cache/save@v6
         if: ${{ hashFiles('state/state.json') != '' }}
         with:
