@@ -94,8 +94,8 @@ def open_signal(ticker, side, price, now):
             "stop": price * (1 - d * RISK / lev), "take": price * (1 + d * REWARD / lev)}
 
 
-def check_open(sig, candles, size, price, now):
-    """Итог открытого сигнала: (что случилось, результат в долях маржи) или None."""
+def exit_of(sig, candles, size, price, now, max_hours):
+    """Чем закончился сигнал: (что случилось, цена выхода) или None."""
     d = 1 if sig["side"] == "long" else -1
     result, out = None, price
     for t, o, high, low, _ in candles:
@@ -110,8 +110,15 @@ def check_open(sig, candles, size, price, now):
             break
         if t + size <= now:
             sig["next"] = t + size
-    if not result and now - sig["time"] >= MAX_HOURS * HOUR:
+    if not result and now - sig["time"] >= max_hours * HOUR:
         result = "time"
-    if result:
-        return result, (d * (out / sig["price"] - 1) - FEES) * sig["leverage"]
-    return None
+    return (result, out) if result else None
+
+
+def check_open(sig, candles, size, price, now):
+    """Итог открытого сигнала: (что случилось, результат в долях маржи) или None."""
+    done = exit_of(sig, candles, size, price, now, MAX_HOURS)
+    if not done:
+        return None
+    d = 1 if sig["side"] == "long" else -1
+    return done[0], (d * (done[1] / sig["price"] - 1) - FEES) * sig["leverage"]
