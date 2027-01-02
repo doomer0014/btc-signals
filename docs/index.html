@@ -273,6 +273,7 @@ const buzz = type => { if (inTelegram) tg.HapticFeedback.notificationOccurred(ty
 
 /* ---------- главный экран ---------- */
 let trades = [], unsent = [], limit = 0, deposit = 0;
+let past = 0;               // разовый убыток по незаписанным сделкам, виден только в «Итогах»
 let balance = null;         // [сумма, когда вписали, дата]: баланс вписывают вручную
 let mode = 'day', week = monday(today()), month = today().slice(0, 7), picked = today();
 let editing = null, good = true, source = 0;
@@ -312,8 +313,8 @@ function details(t) {
   return text[0].toUpperCase() + text.slice(1);
 }
 const between = (from, to) => trades.filter(t => t.date >= from && t.date <= to);
-function summary(list) {
-  const total = sum(list, net);
+function summary(list, extra = 0) {
+  const total = sum(list, net) + extra;
   $('total').textContent = cash(total);
   $('total').className = 'total num ' + tone(total);
   $('sum').textContent = list.length
@@ -395,11 +396,14 @@ function renderStats() {
     box.append(...rows);
     $('feed').append(el('div', 'head', title), box);
   };
-  summary(trades);
+  summary(trades, -past);
+  if (past) $('sum').append(el('div', '', `вместе с прошлым убытком ${plain(cents(past))} $`));
   if (trades.length) {
     const fees = sum(trades, t => t.fee);
     block('Сколько съела комиссия', [amount('Прибыль до комиссии', sum(trades, t => t.profit)),
-      amount('Комиссия', -fees), amount('Чистыми', sum(trades, net))]);
+      amount('Комиссия', -fees),
+      ...(past ? [amount('Прошлые сделки', -past, 'записаны одной суммой')] : []),
+      amount('Чистыми', sum(trades, net) - past)]);
     block('Что приносит деньги', [['Сигналы моего бота', 1], ['Сигналы Миры', 2], ['Свои идеи', 0]].map(([title, flag]) => {
       const list = trades.filter(t => t.source === flag);
       return list.length ? amount(title, sum(list, net), `${plural(list.length)}, ${share(list)}`)
@@ -416,7 +420,8 @@ function renderStats() {
   }
   block('Счёт', [setting('deposit', 'Вложено, $', 'сколько всего завёл на счёт', deposit, x => { deposit = x; }),
     setting('balance', 'На балансе, $', 'впиши, сколько там сейчас', balance && Math.round(balanceNow() / 100) * 100,
-      x => { balance = x; }, x => [x, Date.now(), today()])]);
+      x => { balance = x; }, x => [x, Date.now(), today()]),
+    setting('past', 'Прошлый убыток, $', 'минус по сделкам, которых тут нет', past, x => { past = x; })]);
   block('Дневной лимит убытка', [setting('limit', 'Предупредить, $', 'когда минус за день дойдёт до суммы',
     limit, x => { limit = x; })]);
 }
@@ -628,6 +633,7 @@ async function start() {
     unsent = JSON.parse(all.unsent || '[]');
     limit = +all.limit || 0;
     deposit = +all.deposit || 0;
+    past = +all.past || 0;
     balance = JSON.parse(all.balance || 'null');
     render();
     $('add').disabled = false;
