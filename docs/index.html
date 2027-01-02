@@ -273,6 +273,7 @@ const buzz = type => { if (inTelegram) tg.HapticFeedback.notificationOccurred(ty
 
 /* ---------- главный экран ---------- */
 let trades = [], unsent = [], limit = 0, deposit = 0;
+let balance = null;         // [сумма, когда вписали, дата]: баланс вписывают вручную
 let mode = 'day', week = monday(today()), month = today().slice(0, 7), picked = today();
 let editing = null, good = true, source = 0;
 
@@ -413,23 +414,26 @@ function renderStats() {
     if (best > 0) rows.push(amount('Лучшая монета: ' + coin, best));
     block('Статистика', rows);
   }
-  block('Счёт', [setting('deposit', 'Вложено, $', 'сколько всего завёл на счёт', deposit, x => { deposit = x; })]);
+  block('Счёт', [setting('deposit', 'Вложено, $', 'сколько всего завёл на счёт', deposit, x => { deposit = x; }),
+    setting('balance', 'На балансе, $', 'впиши, сколько там сейчас', balance && Math.round(balanceNow() / 100) * 100,
+      x => { balance = x; }, x => [x, Date.now(), today()])]);
   block('Дневной лимит убытка', [setting('limit', 'Предупредить, $', 'когда минус за день дойдёт до суммы',
     limit, x => { limit = x; })]);
 }
 /* Строка с полем, которое сохраняется само. */
-function setting(key, title, note, value, apply) {
+function setting(key, title, note, value, apply, wrap) {
   const field = el('div', 'row field'), label = el('label', '', title), input = el('input');
   label.htmlFor = input.id = key;
   label.append(el('span', 'dim small', note));
   input.inputMode = 'decimal';
   input.placeholder = 'нет';
-  input.value = value ? String(value / UNIT).replace('.', ',') : '';
+  input.value = value || (wrap && value === 0) ? String(value / UNIT).replace('.', ',') : '';
   input.onchange = async () => {
-    const x = Math.round((parse(input.value) || 0) * UNIT);
+    const typed = parse(input.value), units = Math.round((typed || 0) * UNIT);
+    const x = !wrap ? units : typed === null ? null : wrap(units);
     try {
-      if (Number.isNaN(parse(input.value))) throw new Error('number');
-      await store.set(key, x ? String(x) : '');
+      if (Number.isNaN(typed)) throw new Error('number');
+      await store.set(key, x ? JSON.stringify(x) : '');
       apply(x);
       buzz('success');
       render();
@@ -438,6 +442,11 @@ function setting(key, title, note, value, apply) {
   field.append(label, input);
   return field;
 }
+/* Вписанный баланс плюс сделки, которые записаны позже и не относятся к прошлым дням. */
+function balanceNow() {
+  const [amount, time, date] = balance;
+  return amount + sum(trades.filter(t => t.date > date || (t.date === date && parseInt(t.id, 36) > time)), net);
+}
 function renderMoney() {
   const part = (title, value) => {
     const box = el('span');
@@ -445,9 +454,8 @@ function renderMoney() {
     return box;
   };
   const dollars = u => (cents(u) < 0 ? '−' : '') + plain(Math.abs(cents(u))) + ' $';
-  $('money').replaceChildren(...(deposit
-    ? [part('Вложено', dollars(deposit)), part('На балансе', dollars(deposit + sum(trades, net)))]
-    : [part('Вложено и баланс', 'Указать, сколько вложил')]));
+  $('money').replaceChildren(part('Вложено', deposit ? dollars(deposit) : 'Вписать'),
+    part('На балансе', balance ? dollars(balanceNow()) : 'Вписать'));
 }
 const moveMonth = n => iso(new Date(Date.UTC(+month.slice(0, 4), month.slice(5) - 1 + n, 1))).slice(0, 7);
 function render() {
@@ -599,7 +607,13 @@ const move = n => () => {
 $('prev').onclick = move(-1);
 $('next').onclick = move(1);
 $('send').onclick = send;
-$('money').onclick = () => { mode = 'all'; render(); $('deposit').scrollIntoView({ block: 'center' }); $('deposit').focus(); };
+$('money').onclick = () => {
+  const id = deposit ? 'balance' : 'deposit';
+  mode = 'all';
+  render();
+  $(id).scrollIntoView({ block: 'center' });
+  $(id).focus();
+};
 
 /* ---------- запуск ---------- */
 function theme() {
@@ -614,6 +628,7 @@ async function start() {
     unsent = JSON.parse(all.unsent || '[]');
     limit = +all.limit || 0;
     deposit = +all.deposit || 0;
+    balance = JSON.parse(all.balance || 'null');
     render();
     $('add').disabled = false;
   } catch (e) {
