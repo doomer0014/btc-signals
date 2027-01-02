@@ -1,0 +1,613 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Дневник сделок</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root {
+  color-scheme: light;
+  --page: var(--tg-theme-secondary-bg-color, #efeff4);
+  --card: var(--tg-theme-section-bg-color, var(--tg-theme-bg-color, #ffffff));
+  --ink: var(--tg-theme-text-color, #14171a);
+  --dim: var(--tg-theme-subtitle-text-color, var(--tg-theme-hint-color, #646b73));
+  --line: var(--tg-theme-section-separator-color, #dcdde1);
+  --accent: var(--tg-theme-button-color, #2481cc);
+  --on-accent: var(--tg-theme-button-text-color, #ffffff);
+  --link: var(--tg-theme-link-color, #2078bd);
+  --up: #0a8457; --down: #cf3a3a;
+}
+:root[data-theme=dark] {
+  color-scheme: dark;
+  --page: var(--tg-theme-secondary-bg-color, #0f151b);
+  --card: var(--tg-theme-section-bg-color, var(--tg-theme-bg-color, #1a222b));
+  --ink: var(--tg-theme-text-color, #f2f5f7);
+  --dim: var(--tg-theme-subtitle-text-color, var(--tg-theme-hint-color, #93a0ac));
+  --line: var(--tg-theme-section-separator-color, #2b3640);
+  --link: var(--tg-theme-link-color, #6ab3f3);
+  --up: #35b981; --down: #f0696a;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; background: var(--page); color: var(--ink);
+  font: 16px/1.35 system-ui, -apple-system, Roboto, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+main {
+  max-width: 560px; margin: 0 auto;
+  padding: calc(12px + var(--tg-content-safe-area-inset-top, 0px)) 16px
+           calc(104px + env(safe-area-inset-bottom));
+}
+button, input { font: inherit; color: inherit; }
+button { border: 0; background: none; padding: 0; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+.dim { color: var(--dim); }
+.small { font-size: 14px; }
+.up { color: var(--up); } .down { color: var(--down); }
+.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; padding: 2px; border-radius: 10px;
+  background: color-mix(in srgb, var(--dim) 18%, transparent); }
+.seg button { min-height: 40px; border-radius: 8px; }
+.seg [aria-pressed=true] { background: var(--card); font-weight: 600; }
+
+.nav { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; min-height: 44px; }
+.nav button { width: 44px; height: 44px; font-size: 26px; line-height: 1; color: var(--link); }
+.nav button:disabled { opacity: .25; cursor: default; }
+.total { font-size: 44px; font-weight: 700; line-height: 1.1; letter-spacing: -.02em; text-align: center; }
+#nav[hidden] + .total { margin-top: 20px; }
+.sum { text-align: center; margin: 4px 0 16px; }
+
+.chart { display: flex; height: 172px; }
+.col { flex: 1; min-width: 0; display: flex; flex-direction: column; border-radius: 8px; }
+.col:disabled { cursor: default; }
+.plot { position: relative; flex: 1; width: 100%; }
+.zero { position: absolute; left: 0; right: 0; height: 1px; background: var(--line); }
+.bar { position: absolute; left: 50%; width: 22px; margin-left: -11px; min-height: 2px; }
+.bar.pos { background: var(--up); border-radius: 4px 4px 0 0; }
+.bar.neg { background: var(--down); border-radius: 0 0 4px 4px; }
+.val { position: absolute; left: 0; right: 0; text-align: center; font-size: 12px; line-height: 16px; }
+.lab { font-size: 13px; line-height: 20px; text-align: center; color: var(--dim); }
+.col.now .lab { color: var(--ink); font-weight: 700; }
+
+.head { display: flex; justify-content: space-between; margin: 20px 0 6px; font-weight: 600; }
+.list { background: var(--card); border-radius: 12px; overflow: hidden; }
+.row { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%;
+  min-height: 56px; padding: 8px 14px; text-align: left; }
+.row + .row { border-top: 1px solid var(--line); }
+.row > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.row .small { display: block; }
+.empty { text-align: center; padding: 28px 16px; }
+.note { padding: 10px 14px; margin-bottom: 12px; border-radius: 12px; background: var(--card); font-size: 14px; }
+
+.month { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
+.month .lab { line-height: 24px; }
+.cell { min-width: 0; height: 52px; border-radius: 8px; background: var(--card); font-size: 14px; line-height: 18px; }
+.cell:disabled { cursor: default; color: var(--dim); }
+.cell .val { position: static; display: block; font-size: 11px; }
+.cell.up { background: color-mix(in srgb, var(--up) 22%, var(--card)); color: var(--ink); }
+.cell.down { background: color-mix(in srgb, var(--down) 22%, var(--card)); color: var(--ink); }
+.cell.now { font-weight: 700; }
+.cell.picked { outline: 2px solid var(--link); outline-offset: -2px; }
+.warn { border: 1px solid var(--down); }
+.field { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.field label { margin: 0; font-size: 16px; color: var(--ink); }
+.field input { width: 110px; text-align: right; }
+.dock { position: fixed; left: 0; right: 0; bottom: 0; background: var(--page);
+  padding: 10px 16px calc(14px + env(safe-area-inset-bottom)); }
+.dock > div { display: flex; gap: 10px; max-width: 528px; margin: 0 auto; }
+.main { display: block; width: 100%; min-height: 50px; border-radius: 12px;
+  background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.main.second { background: var(--card); color: var(--link); }
+.main:disabled { opacity: .55; }
+
+h1 { font-size: 22px; margin: 0; }
+.top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+.top button { min-height: 44px; color: var(--link); }
+label { display: block; margin: 14px 0 6px; font-size: 14px; color: var(--dim); }
+input { display: block; width: 100%; min-width: 0; height: 50px; padding: 0 14px; border-radius: 12px;
+  border: 1px solid var(--line); background: var(--card); -webkit-appearance: none; appearance: none; }
+input::-webkit-date-and-time-value { text-align: left; }
+input[aria-invalid=true] { border-color: var(--down); }
+.pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: end; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.chips button { min-height: 36px; padding: 0 14px; border-radius: 18px; background: var(--card); border: 1px solid var(--line); }
+.net { display: flex; justify-content: space-between; margin-top: 20px; font-size: 20px; font-weight: 700; }
+.err { color: var(--down); min-height: 22px; margin: 8px 0 0; font-size: 14px; }
+.del { display: block; margin: 8px auto 0; min-height: 44px; color: var(--down); }
+</style>
+</head>
+<body>
+<main id="home">
+  <div class="note" id="local" hidden>Открыто не из Telegram: записи сохранятся только в этом браузере.</div>
+  <div class="note warn" id="stop" role="status" hidden></div>
+  <div class="seg" role="group" aria-label="Период">
+    <button id="byDay">Дни</button><button id="byWeek">Недели</button>
+    <button id="byMonth">Месяц</button><button id="byAll">Итоги</button>
+  </div>
+  <div class="nav" id="nav">
+    <button id="prev" aria-label="Раньше">‹</button>
+    <span id="period"></span>
+    <button id="next" aria-label="Позже">›</button>
+  </div>
+  <div class="total num" id="total"></div>
+  <div class="sum dim small" id="sum"></div>
+  <div class="chart" id="chart"></div>
+  <div id="feed"></div>
+</main>
+<div class="dock" id="dock"><div><button class="main" id="add">Добавить сделку</button>
+  <button class="main" id="send" hidden>Отправить боту</button></div></div>
+
+<main id="form" hidden>
+  <div class="top"><h1 id="formTitle"></h1><button id="cancel">Отмена</button></div>
+  <label for="name" style="margin-top:0">Название</label>
+  <input id="name" maxlength="24" placeholder="BTC лонг" autocomplete="off" enterkeyhint="next">
+  <div class="chips" id="chips"></div>
+  <label>Чья идея</label>
+  <div class="seg" role="group" aria-label="Чья идея">
+    <button id="bot">Мой бот</button><button id="mira">Мира</button><button id="own">Своя</button>
+  </div>
+  <label>Итог сделки</label>
+  <div class="seg" role="group" aria-label="Итог сделки">
+    <button id="plus">Прибыль</button><button id="minus">Убыток</button>
+  </div>
+  <div class="pair">
+    <div><label for="profit" id="profitLabel"></label>
+      <input id="profit" inputmode="decimal" placeholder="0,00" autocomplete="off"></div>
+    <div><label for="pct">Процент, %</label>
+      <input id="pct" inputmode="decimal" placeholder="можно пропустить" autocomplete="off"></div>
+  </div>
+  <div class="pair">
+    <div><label for="fee">Комиссия, $</label>
+      <input id="fee" inputmode="decimal" placeholder="0,00" autocomplete="off"></div>
+    <div><label for="date">Дата</label><input id="date" type="date"></div>
+  </div>
+  <div class="net"><span>Чистыми</span><span class="num" id="net"></span></div>
+  <div class="dim small">Прибыль пиши до вычета комиссии, её апка вычтет сама.</div>
+  <p class="err" id="err" role="alert"></p>
+  <button class="main" id="save">Сохранить</button>
+  <button class="del" id="del">Удалить сделку</button>
+</main>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const tg = window.Telegram && window.Telegram.WebApp;
+const inTelegram = !!(tg && tg.platform && tg.platform !== 'unknown' && tg.isVersionAtLeast('6.9'));
+/* Передать данные боту Telegram даёт только апке, открытой кнопкой под полем ввода; initData тогда пустая. */
+const canSend = inTelegram && !tg.initData;
+const MONTHS = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+const FULL = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
+const TABS = { byDay: 'day', byWeek: 'week', byMonth: 'month', byAll: 'all' };
+const SOURCES = { own: 0, bot: 1, mira: 2 };                       // чья идея, число хранится в сделке
+const NOTE = ['', 'сигнал моего бота, ', 'сигнал Миры, '];
+const DAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+const WEEKS = 8;            // столбиков на экране «Недели»
+const UNIT = 10000;         // деньги храним целыми, 1 $ = 10000, чтобы суммы не плыли
+const LIMIT = 4096;         // столько знаков Telegram разрешает в одной записи
+
+/* ---------- хранилище: одна запись на день, ключ d2027-01-02 ---------- */
+const cloud = (method, ...args) => new Promise((ok, fail) => {
+  const timer = setTimeout(() => fail(new Error('timeout')), 15000);
+  tg.CloudStorage[method](...args, (error, result) => {
+    clearTimeout(timer);
+    error ? fail(new Error(error)) : ok(result);
+  });
+});
+const store = inTelegram ? {
+  async all() {
+    const keys = await cloud('getKeys'), out = {};
+    for (let i = 0; i < keys.length; i += 100)
+      Object.assign(out, await cloud('getItems', keys.slice(i, i + 100)));
+    return out;
+  },
+  get: key => cloud('getItem', key),
+  set: (key, value) => value ? cloud('setItem', key, value) : cloud('removeItem', key),
+} : {
+  async all() {
+    return Object.fromEntries(Object.keys(localStorage).map(k => [k, localStorage.getItem(k)]));
+  },
+  get: async key => localStorage.getItem(key) || '',
+  set: async (key, value) => value ? localStorage.setItem(key, value) : localStorage.removeItem(key),
+};
+const unpack = (key, text) => JSON.parse(text || '[]')
+  .map(([id, name, pct, profit, fee, source]) => ({ id, name, pct, profit, fee, source, date: key.slice(1) }));
+const pack = list => list.length
+  ? JSON.stringify(list.map(t => [t.id, t.name, t.pct, t.profit, t.fee, t.source])) : '';
+
+/* Меняет один день. Перед записью перечитывает его: вдруг сделку добавили с другого устройства. */
+async function change(date, edit) {
+  const key = 'd' + date;
+  if (canSend && !unsent.includes(date)) {
+    await store.set('unsent', JSON.stringify([...unsent, date]));
+    unsent.push(date);
+  }
+  const list = edit(unpack(key, await store.get(key)));
+  const text = pack(list);
+  if (text.length > LIMIT) throw new Error('full');
+  await store.set(key, text);
+  trades = trades.filter(t => t.date !== date).concat(list);
+}
+
+/* ---------- даты и числа ---------- */
+const iso = d => d.toISOString().slice(0, 10);
+const shift = (date, n) => iso(new Date(Date.parse(date) + n * 864e5));
+const weekday = date => (new Date(date).getUTCDay() + 6) % 7;     // понедельник = 0
+const monday = date => shift(date, -weekday(date));
+const today = () => { const d = new Date(); return iso(new Date(d - d.getTimezoneOffset() * 6e4)); };
+const dayName = date => `${+date.slice(8)} ${MONTHS[date.slice(5, 7) - 1]}`;
+const year = date => date.slice(0, 4) === today().slice(0, 4) ? '' : ' ' + date.slice(0, 4);
+const range = start => `${dayName(start)} – ${dayName(shift(start, 6))}${year(shift(start, 6))}`;
+
+const plain = (x, digits = 2) => x.toLocaleString('ru-RU',
+  { minimumFractionDigits: digits, maximumFractionDigits: digits });
+const sign = x => x > 0 ? '+' : x < 0 ? '−' : '';
+const cents = u => Math.sign(u) * Math.round(Math.abs(u) / UNIT * 100) / 100 || 0;
+const cash = u => sign(cents(u)) + plain(Math.abs(cents(u))) + ' $';
+const short = u => { const a = Math.abs(cents(u)); return sign(cents(u)) + plain(a, a >= 100 ? 0 : a >= 10 ? 1 : 2); };
+const tone = u => cents(u) > 0 ? 'up' : cents(u) < 0 ? 'down' : '';
+const net = t => t.profit - t.fee;
+const sum = (list, f) => list.reduce((a, t) => a + f(t), 0);
+const plural = n => n + ' ' + (n % 10 === 1 && n % 100 !== 11 ? 'сделка'
+  : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? 'сделки' : 'сделок');
+/* «1 234,5» и «0.36» понимает, пустое поле = null, мусор = NaN */
+const parse = s => {
+  s = s.replace(/\s/g, '').replace(',', '.');
+  return s === '' ? null : /^(\d+\.?\d*|\.\d+)$/.test(s) ? +s : NaN;
+};
+const el = (tag, cls, text) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+const buzz = type => { if (inTelegram) tg.HapticFeedback.notificationOccurred(type); };
+
+/* ---------- главный экран ---------- */
+let trades = [], unsent = [], limit = 0;
+let mode = 'day', week = monday(today()), month = today().slice(0, 7), picked = today();
+let editing = null, good = true, source = 0;
+
+function bars(items) {
+  const top = Math.max(0, ...items.map(i => i.value)), low = Math.min(0, ...items.map(i => i.value));
+  const span = top - low || 1;
+  const H = 152, PAD = 18, room = H - 2 * PAD;              // сверху и снизу место для подписей
+  const zero = top || low ? PAD + room * top / span : H - PAD;
+  $('chart').replaceChildren(...items.map(i => {
+    const col = el('button', 'col' + (i.now ? ' now' : '')), plot = el('div', 'plot');
+    const line = el('div', 'zero'); line.style.top = zero + 'px'; plot.append(line);
+    if (i.count) {
+      const h = Math.max(2, room * Math.abs(i.value) / span), up = i.value >= 0;
+      const bar = el('div', 'bar ' + (up ? 'pos' : 'neg'));
+      bar.style.height = h + 'px'; bar.style.top = (up ? zero - h : zero) + 'px';
+      const val = el('div', 'val num', short(i.value));
+      val.style.top = (up ? zero - h - 17 : zero + h + 1) + 'px';
+      plot.append(bar, val);
+    }
+    col.append(plot, el('div', 'lab', i.label));
+    col.setAttribute('aria-label', `${i.title}: ${i.count ? cash(i.value) + ', ' + plural(i.count) : 'сделок нет'}`);
+    col.disabled = !i.open; col.onclick = i.open;
+    return col;
+  }));
+}
+function row(title, note, value, open) {
+  const r = el('button', 'row'), left = el('span', '', title);
+  left.append(el('span', 'dim small', note));
+  r.append(left, el('span', 'num ' + tone(value), cash(value)));
+  r.onclick = open;
+  return r;
+}
+function details(t) {
+  const pct = t.pct === null ? '' : `${sign(t.pct)}${Math.abs(t.pct).toLocaleString('ru-RU')} %, `;
+  const text = NOTE[t.source] + pct + `комиссия ${(t.fee / UNIT).toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 4 })} $`;
+  return text[0].toUpperCase() + text.slice(1);
+}
+const between = (from, to) => trades.filter(t => t.date >= from && t.date <= to);
+function summary(list) {
+  const total = sum(list, net);
+  $('total').textContent = cash(total);
+  $('total').className = 'total num ' + tone(total);
+  $('sum').textContent = list.length
+    ? `${plural(list.length)}, комиссии ${plain(cents(sum(list, t => t.fee)))} $` : 'Сделок нет';
+}
+function dayList(date, list) {
+  const head = el('div', 'head'), box = el('div', 'list'), value = sum(list, net);
+  head.id = date;
+  head.append(el('span', '', `${date === today() ? 'Сегодня' : DAYS[weekday(date)]}, ${dayName(date)}`),
+    el('span', 'num ' + tone(value), cash(value)));
+  box.append(...list.slice().reverse().map(t => row(t.name, details(t), net(t), () => openForm(t))));
+  $('feed').append(head, box);
+}
+function renderDays() {
+  const list = between(week, shift(week, 6));
+  $('period').textContent = range(week);
+  summary(list);
+  bars(DAYS.map((label, i) => {
+    const date = shift(week, i), own = list.filter(t => t.date === date);
+    return { label, title: dayName(date), value: sum(own, net), count: own.length, now: date === today(),
+      open: own.length ? () => document.getElementById(date).scrollIntoView({ behavior: 'smooth' }) : null };
+  }));
+  for (let i = 6; i >= 0; i--) {
+    const own = list.filter(t => t.date === shift(week, i));
+    if (own.length) dayList(shift(week, i), own);
+  }
+}
+function renderWeeks() {
+  const weeks = Array.from({ length: WEEKS }, (_, i) => shift(week, 7 * (i - WEEKS + 1)));
+  const end = shift(week, 6), current = monday(today());
+  const open = start => () => { mode = 'day'; week = start; render(); scrollTo(0, 0); };
+  $('period').textContent = `${dayName(weeks[0])} – ${dayName(end)}${year(end)}`;
+  summary(between(weeks[0], end));
+  const box = el('div', 'list');
+  box.style.marginTop = '20px';
+  bars(weeks.map(start => {
+    const list = between(start, shift(start, 6)), value = sum(list, net);
+    if (list.length) box.prepend(row(start === current ? 'Эта неделя' : range(start),
+      `${plural(list.length)}, в плюс ${list.filter(t => net(t) > 0).length}`, value, open(start)));
+    return { label: start.slice(8) + '.' + start.slice(5, 7), title: range(start), value,
+      count: list.length, now: start === current, open: list.length ? open(start) : null };
+  }));
+  if (box.children.length) $('feed').append(box);
+}
+function renderMonth() {
+  const first = month + '-01', after = moveMonth(1) + '-01', size = (Date.parse(after) - Date.parse(first)) / 864e5;
+  const list = between(first, shift(after, -1));
+  $('period').textContent = `${FULL[month.slice(5) - 1]} ${month.slice(0, 4)}`;
+  summary(list);
+  const grid = el('div', 'month');
+  grid.append(...DAYS.map(d => el('div', 'lab', d)));
+  for (let i = 0; i < size; i++) {
+    const date = shift(first, i), own = list.filter(t => t.date === date), value = sum(own, net);
+    const cell = el('button', ['cell', own.length && tone(value), date === today() && 'now',
+      own.length && date === picked && 'picked'].filter(Boolean).join(' '), String(i + 1));
+    if (!i) cell.style.gridColumnStart = weekday(first) + 1;
+    if (own.length) cell.append(el('span', 'val num', short(value)));
+    cell.disabled = !own.length;
+    cell.setAttribute('aria-label', `${dayName(date)}: ${own.length ? cash(value) : 'сделок нет'}`);
+    cell.onclick = () => { picked = date; render(); };
+    grid.append(cell);
+  }
+  $('feed').append(grid);
+  const own = list.filter(t => t.date === picked);
+  if (own.length) dayList(picked, own);
+}
+function renderStats() {
+  const wins = trades.filter(t => net(t) > 0), losses = trades.filter(t => net(t) < 0);
+  const share = list => Math.round(list.filter(t => net(t) > 0).length / list.length * 100) + ' % в плюс';
+  const line = (title, value, cls, note) => {
+    const r = el('div', 'row'), left = el('span', '', title);
+    if (note) left.append(el('span', 'dim small', note));
+    r.append(left, el('span', 'num ' + (cls || ''), value));
+    return r;
+  };
+  const amount = (title, u, note) => line(title, cash(u), tone(u), note);
+  const block = (title, rows) => {
+    const box = el('div', 'list');
+    box.append(...rows);
+    $('feed').append(el('div', 'head', title), box);
+  };
+  summary(trades);
+  if (trades.length) {
+    const fees = sum(trades, t => t.fee);
+    block('Сколько съела комиссия', [amount('Прибыль до комиссии', sum(trades, t => t.profit)),
+      amount('Комиссия', -fees), amount('Чистыми', sum(trades, net))]);
+    block('Что приносит деньги', [['Сигналы моего бота', 1], ['Сигналы Миры', 2], ['Свои идеи', 0]].map(([title, flag]) => {
+      const list = trades.filter(t => t.source === flag);
+      return list.length ? amount(title, sum(list, net), `${plural(list.length)}, ${share(list)}`)
+        : line(title, 'нет сделок', 'dim');
+    }));
+    const coins = {};
+    for (const t of trades) { const c = t.name.split(/\s/)[0].toUpperCase(); coins[c] = (coins[c] || 0) + net(t); }
+    const [coin, best] = Object.entries(coins).sort((a, b) => b[1] - a[1])[0];
+    const rows = [line('Прибыльных сделок', `${wins.length} из ${trades.length}`, '', share(trades))];
+    if (wins.length) rows.push(amount('Средний плюс', sum(wins, net) / wins.length));
+    if (losses.length) rows.push(amount('Средний минус', sum(losses, net) / losses.length));
+    if (best > 0) rows.push(amount('Лучшая монета: ' + coin, best));
+    block('Статистика', rows);
+  }
+  const field = el('div', 'row field'), label = el('label', '', 'Предупредить, $'), input = el('input');
+  label.htmlFor = input.id = 'limit';
+  label.append(el('span', 'dim small', 'когда минус за день дойдёт до суммы'));
+  input.inputMode = 'decimal';
+  input.placeholder = 'нет';
+  input.value = limit ? String(limit / UNIT).replace('.', ',') : '';
+  input.onchange = async () => {
+    const x = parse(input.value);
+    if (Number.isNaN(x)) return input.setAttribute('aria-invalid', true);
+    try {
+      await store.set('limit', x ? String(Math.round(x * UNIT)) : '');
+      limit = Math.round((x || 0) * UNIT);
+      buzz('success');
+      render();
+    } catch (e) { input.setAttribute('aria-invalid', true); buzz('error'); }
+  };
+  field.append(label, input);
+  block('Дневной лимит убытка', [field]);
+}
+const moveMonth = n => iso(new Date(Date.UTC(+month.slice(0, 4), month.slice(5) - 1 + n, 1))).slice(0, 7);
+function render() {
+  for (const [id, m] of Object.entries(TABS)) $(id).setAttribute('aria-pressed', mode === m);
+  // Сделку можно записать и будущей датой, поэтому листаем до самой поздней.
+  const last = trades.reduce((a, t) => t.date > a ? t.date : a, today());
+  $('next').disabled = mode === 'month' ? month >= last.slice(0, 7) : week >= monday(last);
+  $('nav').hidden = mode === 'all';
+  $('chart').hidden = mode === 'month' || mode === 'all';
+  $('feed').replaceChildren();
+  ({ day: renderDays, week: renderWeeks, month: renderMonth, all: renderStats })[mode]();
+  if (!trades.length && mode !== 'all')
+    $('feed').append(el('div', 'empty dim', 'Запиши первую сделку, и здесь появится прибыль по дням и неделям.'));
+  const loss = -sum(between(today(), today()), net);
+  $('stop').hidden = !limit || loss < limit;
+  $('stop').textContent = `Стоп на сегодня: минус ${plain(cents(loss))} $ при лимите ${plain(cents(limit))} $.`;
+  const pending = canSend && unsent.length > 0;
+  $('send').hidden = !pending;
+  $('add').textContent = pending ? 'Добавить ещё' : 'Добавить сделку';
+  $('add').classList.toggle('second', pending);
+  if (canSend) pending ? tg.enableClosingConfirmation() : tg.disableClosingConfirmation();
+}
+/* Боту уходят только итоги дней: чистая прибыль, комиссия, всего сделок, прибыльных. После отправки апка закрывается. */
+async function send() {
+  const now = unsent.slice(0, 80), rest = unsent.slice(80);
+  const days = Object.fromEntries(now.map(date => {
+    const list = between(date, date);
+    return [date, [sum(list, net), sum(list, t => t.fee), list.length, list.filter(t => net(t) > 0).length]];
+  }));
+  $('send').disabled = true;
+  try {
+    await store.set('unsent', rest.length ? JSON.stringify(rest) : '');
+    tg.disableClosingConfirmation();
+    tg.sendData(JSON.stringify({ days }));
+  } catch (e) {
+    buzz('error');
+    $('send').textContent = 'Не ушло, ещё раз';
+  }
+  $('send').disabled = false;
+}
+
+/* ---------- форма ---------- */
+function readForm() {
+  const profit = parse($('profit').value), pct = parse($('pct').value), fee = parse($('fee').value);
+  return { name: $('name').value.trim(), profit, pct, fee, date: $('date').value };
+}
+function refreshForm() {
+  $('plus').setAttribute('aria-pressed', good);
+  $('minus').setAttribute('aria-pressed', !good);
+  for (const [id, n] of Object.entries(SOURCES)) $(id).setAttribute('aria-pressed', source === n);
+  $('profitLabel').textContent = (good ? 'Прибыль' : 'Убыток') + ', $';
+  const f = readForm();
+  const value = ((good ? 1 : -1) * (f.profit || 0) - (f.fee || 0)) * UNIT;
+  $('net').textContent = cash(value);
+  $('net').className = 'num ' + tone(value);
+}
+function openForm(t) {
+  editing = t;
+  const text = x => x === null ? '' : String(Math.abs(x)).replace('.', ',');
+  good = t ? t.profit > 0 || (t.profit === 0 && !(t.pct < 0)) : true;
+  const recent = trades.reduce((a, x) => !a || x.id > a.id ? x : a, null);
+  source = (t || recent || { source: 0 }).source;         // по умолчанию как у прошлой записи
+  $('formTitle').textContent = t ? 'Изменить сделку' : 'Новая сделка';
+  $('name').value = t ? t.name : '';
+  $('profit').value = t ? text(t.profit / UNIT) : '';
+  $('pct').value = t ? text(t.pct) : '';
+  $('fee').value = t ? text(t.fee / UNIT) : '';
+  const now = today();
+  $('date').value = t ? t.date : now;
+  $('del').hidden = !t;
+  $('err').textContent = '';
+  document.querySelectorAll('[aria-invalid]').forEach(e => e.removeAttribute('aria-invalid'));
+  const names = [...new Set(trades.slice().sort((a, b) => a.date < b.date ? 1 : -1).map(x => x.name))].slice(0, 5);
+  $('chips').replaceChildren(...(t ? [] : names).map(name => {
+    const chip = el('button', '', name);
+    chip.onclick = () => { $('name').value = name; };
+    return chip;
+  }));
+  refreshForm();
+  show(true);
+}
+function show(form) {
+  $('form').hidden = !form;
+  $('home').hidden = $('dock').hidden = form;
+  if (inTelegram) form ? tg.BackButton.show() : tg.BackButton.hide();
+  scrollTo(0, 0);
+}
+async function busy(action) {
+  $('save').disabled = $('del').disabled = true;
+  $('err').textContent = '';
+  try {
+    await action();
+    buzz('success');
+    render();
+    show(false);
+  } catch (e) {
+    buzz('error');
+    $('err').textContent = e.message === 'full' ? 'На этот день больше сделок не помещается.'
+      : 'Не сохранилось. Проверь интернет и нажми ещё раз.';
+  }
+  $('save').disabled = $('del').disabled = false;
+}
+$('save').onclick = () => {
+  const f = readForm();
+  const bad = [[!f.name, 'name', 'Напиши название.'],
+    [f.profit === null || isNaN(f.profit), 'profit', 'Впиши сумму числом, например 3,11.'],
+    [Number.isNaN(f.pct), 'pct', 'Процент нужен числом, например 31,5.'],
+    [Number.isNaN(f.fee), 'fee', 'Комиссия нужна числом, например 0,36.'],
+    [!f.date, 'date', 'Выбери дату.']].find(x => x[0]);
+  document.querySelectorAll('[aria-invalid]').forEach(e => e.removeAttribute('aria-invalid'));
+  if (bad) {
+    $(bad[1]).setAttribute('aria-invalid', true);
+    $(bad[1]).focus();
+    $('err').textContent = bad[2];
+    return buzz('error');
+  }
+  const d = good ? 1 : -1, old = editing;
+  const t = { id: old ? old.id : Date.now().toString(36), name: f.name, pct: f.pct === null ? null : d * f.pct,
+    profit: Math.round(d * f.profit * UNIT), fee: Math.round((f.fee || 0) * UNIT),
+    source, date: f.date };
+  busy(async () => {
+    await change(t.date, list => list.some(x => x.id === t.id)
+      ? list.map(x => x.id === t.id ? t : x) : [...list, t]);
+    // Сначала новая дата, потом удаление со старой: при обрыве связи сделка не пропадёт.
+    if (old && old.date !== t.date) await change(old.date, list => list.filter(x => x.id !== t.id));
+    if (mode !== 'month') mode = 'day';
+    week = monday(t.date);
+    month = t.date.slice(0, 7);
+    picked = t.date;
+  });
+};
+$('del').onclick = () => {
+  const t = editing;
+  const go = yes => { if (yes) busy(() => change(t.date, list => list.filter(x => x.id !== t.id))); };
+  if (inTelegram) tg.showConfirm('Удалить сделку?', go); else go(confirm('Удалить сделку?'));
+};
+$('plus').onclick = () => { good = true; refreshForm(); };
+$('minus').onclick = () => { good = false; refreshForm(); };
+for (const [id, n] of Object.entries(SOURCES)) $(id).onclick = () => { source = n; refreshForm(); };
+$('profit').oninput = $('fee').oninput = refreshForm;
+$('cancel').onclick = () => show(false);
+$('add').onclick = () => openForm(null);
+for (const [id, m] of Object.entries(TABS)) $(id).onclick = () => { mode = m; render(); };
+const move = n => () => {
+  if (mode === 'month') month = moveMonth(n); else week = shift(week, 7 * n);
+  render();
+};
+$('prev').onclick = move(-1);
+$('next').onclick = move(1);
+$('send').onclick = send;
+
+/* ---------- запуск ---------- */
+function theme() {
+  const dark = inTelegram ? tg.colorScheme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+}
+async function start() {
+  $('add').disabled = true;
+  try {
+    const all = await store.all();
+    trades = Object.keys(all).filter(k => /^d\d/.test(k)).flatMap(k => unpack(k, all[k]));
+    unsent = JSON.parse(all.unsent || '[]');
+    limit = +all.limit || 0;
+    render();
+    $('add').disabled = false;
+  } catch (e) {
+    const box = el('div', 'empty', 'Не получилось загрузить сделки. ');
+    const again = el('button', '', 'Повторить');
+    again.style.color = 'var(--link)';
+    again.onclick = start;
+    box.append(again);
+    $('feed').replaceChildren(box);
+  }
+}
+theme();
+if (inTelegram) {
+  tg.ready();
+  tg.expand();
+  tg.setHeaderColor('secondary_bg_color');
+  tg.onEvent('themeChanged', theme);
+  tg.BackButton.onClick(() => show(false));
+} else $('local').hidden = false;
+start();
+</script>
+</body>
+</html>

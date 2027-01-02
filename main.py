@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+import diary
 import news
 import rules
 import trend
@@ -23,6 +24,7 @@ TZ = ZoneInfo("Europe/Prague")
 NAMES = {"long": "ЛОНГ", "short": "ШОРТ"}
 QUIET_BEFORE = 2 * HOUR     # перед важным событием новых сигналов не даём
 QUIET_AFTER = HOUR // 2
+DIARY = "https://doomer0014.github.io/btc-signals/"     # мини-апка из папки docs
 
 
 def fetch(url, body=None):
@@ -73,12 +75,13 @@ def telegram(method, **params):
         sys.exit("Telegram не отвечает")
 
 
-def send(text, silent=False):
+def send(text, silent=True, **extra):
+    """Со звуком идут только новые сигналы, остальное молча."""
     chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     if not chat:
         sys.exit("Не задан секрет TELEGRAM_CHAT_ID")
     telegram("sendMessage", chat_id=chat, text=text, disable_notification=silent,
-             link_preview_options={"is_disabled": True})
+             link_preview_options={"is_disabled": True}, **extra)
 
 
 def money(x):
@@ -374,6 +377,7 @@ def with_defaults(state):
         state.setdefault(key, value)
     for name in ("trend", "wide"):
         state.setdefault(name, {"open": {}, "seen": {}, "trades": 0, "wins": 0, "total": 0.0})
+    state.setdefault("diary", {"offset": 0, "days": {}})
     return state
 
 
@@ -399,6 +403,24 @@ def show_chat_id():
     print("Ответов отправлено:", len(chats))
 
 
+def diary_button():
+    """Ставит под полем ввода кнопку дневника. Только из неё апка может передать итоги боту."""
+    send("Дневник сделок готов. Открывай его кнопкой «Дневник» под полем ввода, "
+         "а записав сделки, нажми в нём «Отправить боту».",
+         reply_markup={"keyboard": [[{"text": "Дневник", "web_app": {"url": DIARY}}]],
+                       "resize_keyboard": True, "is_persistent": True})
+
+
+def check_diary(state, now):
+    """Забирает итоги из мини-апки, в полночь и в воскресенье вечером присылает сводку."""
+    chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    book = state["diary"]
+    updates = telegram("getUpdates", offset=book["offset"], allowed_updates=["message"])
+    diary.receive(book, updates, chat)
+    for text in diary.reports(book, datetime.fromtimestamp(now / 1000, TZ)):
+        send(text)
+
+
 def no_signal(state, now, checked, failed, quiet):
     text = f"🔍 {clock(now)[6:]} Сигналов нет. Проверил BTC 20x и тренды: "
     text += f"монет {checked['coins']}, "
@@ -418,8 +440,16 @@ def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "check"
     if mode == "chat-id":
         return show_chat_id()
+    if mode == "diary":
+        return diary_button()
     now = int(time.time() * 1000)
     state = load()
+    if mode == "check":
+        try:
+            check_diary(state, now)
+        except SystemExit as e:     # сигналы важнее сводок
+            print("дневник:", e)
+        save(state)     # сводки не должны зависеть от того, ответит ли источник цен
     since = now - WINDOW - FIVE
     if state["open"]:
         since = min(since, state["open"]["next"])
@@ -432,9 +462,9 @@ def main():
     signals = step(state, now, hours, fives, quiet)
     trends, checked, failed = scan(state, now, quiet)
     for text in loud + signals + trends:
-        send(text)
+        send(text, silent=text[0] not in "🟢🔴")
     if not signals and not trends:
-        send("\n".join([no_signal(state, now, checked, failed, quiet), *lines]), silent=True)
+        send("\n".join([no_signal(state, now, checked, failed, quiet), *lines]))
     save(state)         # после отправки: лучше повтор, чем потерянный сигнал
     print("Проверка прошла. Рынков:", checked, "сигналов и итогов:", len(signals + trends))
 

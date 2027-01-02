@@ -6,7 +6,7 @@ on:
       mode:
         description: Что сделать
         type: choice
-        options: [check, test, chat-id]
+        options: [check, test, chat-id, diary]
         default: check
 permissions:
   contents: read
